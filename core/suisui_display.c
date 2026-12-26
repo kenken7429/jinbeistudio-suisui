@@ -137,7 +137,10 @@ static IOMFBRef open_external(struct suisui_display *d)
     struct suisui_controller c[MAX];
     int n = 0;
     io_iterator_t it;
-    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleCLCD2"), &it))
+    /* Mac mini/Studio (J773gAP) has no AppleCLCD2 objects; the display controller that
+     * carries the external TV is named IOMobileFramebufferShim (external=YES +
+     * DisplayAttributes). Source-level equivalent of the earlier binary patch. */
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOMobileFramebufferShim"), &it))
         return NULL;
     io_service_t s;
     while ((s = IOIteratorNext(it))) {
@@ -488,8 +491,13 @@ void suisui_display_timing(struct suisui_display *d, uint64_t *next_shown_ns, ui
 {
     pthread_mutex_lock(&d->lock);
     uint64_t p = d->period_ns, last = d->shown_ns;
-    // Each queued frame takes the next refresh after the one shown last (with none queued, the one on screen).
-    *next_shown_ns = last && p ? last + p * (uint64_t)(d->q_count ? d->q_count : 0) : 0;
+    // Each queued frame takes the next refresh after the one shown last. Use the stable
+    // queue depth, not the instantaneous q_count: mpv derives its estimated display FPS
+    // from successive get_vsync() last_queue_display_time deltas, so q_count jitter
+    // (0/1/2 as frames enter and leave the presenter) leaks in as whole-period jumps and
+    // makes display-resample mis-estimate the link rate, causing output drops and
+    // mistimed frames even though the presenter itself never drops a swap.
+    *next_shown_ns = last && p ? last + p * (uint64_t)(d->q_depth > 0 ? d->q_depth : 1) : 0;
     *period_ns = p;
     pthread_mutex_unlock(&d->lock);
 }

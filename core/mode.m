@@ -104,10 +104,31 @@ int main(int argc, char **argv) { @autoreleasepool {
   if (!strcmp(argv[1], "back")) {
     NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:state];
     if (!saved) { puts("nothing saved"); return 0; }
-    for (id m in [ext valueForKey:@"availableModes"])
-      if (same(m, saved)) { if (!same(current, saved)) apply(ext, m); break; }
+    // Force SDR on the way back: applying an HDR10 mode straight from a DV tunnel leaves the
+    // display controller's colour state stale (green screen). Re-handshake in SDR first; the
+    // player/auto-hdr layer can then raise HDR again. Pick an SDR mode at the saved resolution
+    // and refresh rate, as Kodi/CoreELEC do. Falls back to leaving the mode untouched.
+    double saved_rate = [saved[@"refreshRate"] doubleValue];
+    NSArray *modes = [ext valueForKey:@"availableModes"];
+    struct suisui_mode *list = calloc(modes.count + 1, sizeof(*list));
+    int n = 0;
+    for (id m in modes)
+      list[n++] = (struct suisui_mode){colorMode(m).UTF8String, [[m valueForKey:@"width"] intValue], rate(m), depth(m)};
+    int cur = -1;
+    for (int i = 0; i < n; i++)
+      if ([[modes[i] valueForKey:@"width"] intValue] == [[saved valueForKey:@"width"] intValue] &&
+          fabs(list[i].rate - saved_rate) < 0.5) { cur = i; break; }
+    if (cur < 0) cur = 0;
+    int pick = suisui_mode_pick(list, n, cur, SUISUI_RANGE_SDR, saved_rate, 0);
+    if (pick >= 0 && pick < (int)modes.count) {
+      id best = modes[pick];
+      printf("back: %s %.2f Hz [forced SDR]\n", colorMode(best).UTF8String, rate(best));
+      if (!same(current, describe(best))) apply(ext, best);
+    } else {
+      puts("back: no SDR mode found, leaving current untouched");
+    }
+    free(list);
     [[NSFileManager defaultManager] removeItemAtPath:state error:nil];
-    printf("back: %s %.2f Hz\n", [saved[@"colorMode"] UTF8String], [saved[@"refreshRate"] doubleValue]);
   } else {
     int want = !strcmp(argv[1], "dolbytv") ? SUISUI_RANGE_DV : !strcmp(argv[1], "dolby") ? SUISUI_RANGE_LLDV
              : !strcmp(argv[1], "hdr10") ? SUISUI_RANGE_HDR : !strcmp(argv[1], "sdr") ? SUISUI_RANGE_SDR
